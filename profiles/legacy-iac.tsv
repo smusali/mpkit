@@ -1,0 +1,8 @@
+# kind	package	command(s)
+tap	hashicorp/tap	-
+brew	hashicorp/tap/terraform	terraform
+brew	opentofu	tofu
+brew	terragrunt	terragrunt
+brew	tflint	tflint
+brew	terraform-docs	terraform-docs
+brew	infracost	infracost

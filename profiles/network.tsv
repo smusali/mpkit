@@ -1,0 +1,13 @@
+# kind	package	command(s)
+brew	httpie	http
+brew	grpcurl	grpcurl
+brew	websocat	websocat
+brew	wget	wget
+brew	curl	curl
+brew	mtr	mtr
+brew	nmap	nmap
+brew	bind	dig
+brew	iperf3	iperf3
+brew	doggo	doggo
+brew	mitmproxy	mitmproxy
+brew	tcpdump	tcpdump

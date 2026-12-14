@@ -1,0 +1,4 @@
+# kind	package	command(s)
+brew	argocd	argocd
+brew	fluxcd	flux
+brew	skaffold	skaffold

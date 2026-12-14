@@ -1,0 +1,9 @@
+# kind	package	command(s)
+brew	colima	colima
+brew	docker	docker
+brew	docker-compose	plugin:compose
+brew	docker-buildx	plugin:buildx
+brew	lazydocker	lazydocker
+brew	dive	dive
+brew	crane	crane
+brew	kind	kind

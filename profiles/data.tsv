@@ -1,0 +1,8 @@
+# kind	package	command(s)
+brew	libpq	psql
+brew	pgcli	pgcli
+brew	redis	redis-cli
+brew	mycli	mycli
+brew	mongosh	mongosh
+brew	kcat	kcat
+brew	nats	nats

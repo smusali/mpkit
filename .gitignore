@@ -1,0 +1,7 @@
+.DS_Store
+Brewfile.local
+.env
+.env.*
+*.mpkit-backup.*
+*.pem
+*.key

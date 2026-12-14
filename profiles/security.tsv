@@ -1,0 +1,8 @@
+# kind	package	command(s)
+brew	sops	sops
+brew	age	age
+brew	cosign	cosign
+brew	trivy	trivy
+brew	gitleaks	gitleaks
+brew	syft	syft
+brew	grype	grype

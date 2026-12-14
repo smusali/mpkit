@@ -1,0 +1,224 @@
+#!/bin/bash
+# Compatible with the Bash 3.2 shipped by macOS.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+DEFAULTS='core gcp kubernetes iac'
+ALL='core gcp kubernetes iac gitops containers legacy-iac security network runtimes data'
+CONFIG="$HOME/.config/mpkit"
+RC="${ZDOTDIR:-$HOME}/.zshrc"
+BEGIN='# >>> mpkit >>>'
+END='# <<< mpkit <<<'
+SOURCE='if [[ -r "$HOME/.config/mpkit/shell.zsh" ]]; then source "$HOME/.config/mpkit/shell.zsh"; fi'
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+usage() { cat <<'HELP'
+mpkit 0.1.0
+Usage: mpkit COMMAND [PROFILE ...] (or ./bin/mpkit from checkout)
+  plan [profiles]       Print selected packages and commands (no changes)
+  brewfile [profiles]   Generate a Brewfile to stdout
+  install [profiles]    Install missing packages via Homebrew Bundle
+  doctor [profiles]     Check command paths, known shell hazards and plugins
+  shell                 Install guarded zsh integration (backs up .zshrc)
+  repair                Remove exact legacy snippet lines, then install integration
+  unhook                Remove managed source block; keep packages and backups
+  gke-plugin            Install GKE authentication plugin (no login)
+  docker-plugins        Link missing Compose/Buildx plugins (no daemon)
+  profiles              List profile names
+  version               Print version
+  help                  Print help
+Default: core gcp kubernetes iac. Use 'all' alone for all profiles.
+HELP
+}
+choose() {
+    local p
+    if [ "$#" -eq 0 ]; then set -- $DEFAULTS; fi
+    if [ "$#" -eq 1 ] && [ "$1" = all ]; then set -- $ALL; fi
+    SELECTED=''
+    for p in "$@"; do
+        case "$p" in core|gcp|kubernetes|iac|gitops|containers|legacy-iac|security|network|runtimes|data) ;; *) fail "unknown profile: $p";; esac
+        case " $SELECTED " in *" $p "*) ;; *) SELECTED="$SELECTED $p";; esac
+    done
+}
+rows() {
+    local p
+    for p in $SELECTED; do
+        awk -F '\t' -v p="$p" 'NF==3 && $1 !~ /^#/ {print p "\t" $0}' "$ROOT/profiles/$p.tsv"
+    done | awk -F '\t' '!seen[$2 FS $3]++'
+}
+mac_only() { [ "$(uname -s)" = Darwin ] || fail 'this command requires macOS'; }
+no_root() { [ "$(id -u)" -ne 0 ] || fail 'do not run as root'; }
+find_brew() {
+    local b
+    b=$(command -v brew || true)
+    if [ -z "$b" ]; then
+        case "$(uname -m)" in arm64) b=/opt/homebrew/bin/brew;; *) b=/usr/local/bin/brew;; esac
+    fi
+    [ -x "$b" ] || return 1
+    BREW="$b"
+    PREFIX=$("$BREW" --prefix) || return 1
+}
+need_brew() { find_brew || fail 'Homebrew missing; follow README prerequisites'; }
+add_paths() {
+    PATH="$PREFIX/bin:$PREFIX/sbin:$PATH"
+    [ ! -d "$PREFIX/share/google-cloud-sdk/bin" ] || PATH="$PREFIX/share/google-cloud-sdk/bin:$PATH"
+    [ ! -d "$PREFIX/opt/libpq/bin" ] || PATH="$PREFIX/opt/libpq/bin:$PATH"
+    [ ! -d "${KREW_ROOT:-$HOME/.krew}/bin" ] || PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
+    export PATH
+}
+brewfile() {
+    rows | awk -F '\t' '{printf "%s \"%s\"\n", $2, $3}'
+}
+check_markers() {
+    [ ! -L "$RC" ] || fail "refusing symlinked .zshrc; manage source line in your dotfile manager"
+    [ ! -e "$RC" ] || [ -f "$RC" ] || fail '.zshrc is not a regular file'
+    [ ! -f "$RC" ] || awk -v b="$BEGIN" -v e="$END" '
+        $0==b {if (inside || starts++) bad=1; inside=1; next}
+        $0==e {if (!inside) bad=1; inside=0; next}
+        END {exit (bad || inside) ? 1 : 0}' "$RC" || fail 'malformed or duplicate managed markers; inspect .zshrc manually'
+}
+# All patterns are exact, top-level lines from the earlier installation guide.
+legacy_filter() {
+    awk '
+        $0=="eval \"$(zoxide init zsh)\"" {next}
+        $0=="eval \"$(direnv hook zsh)\"" {next}
+        $0=="source <(fzf --zsh)" {next}
+        $0=="eval \"$(mise activate zsh)\"" {next}
+        $0=="alias cat=\047bat --paging=never\047" {next}
+        $0=="alias ll=\047eza -lah --git\047" {next}
+        $0=="alias lt=\047eza --tree --level=2\047" {next}
+        $0=="alias tf=\047terraform\047" {next}
+        $0=="alias p=\047pulumi\047" {next}
+        $0=="alias dc=\047docker compose\047" {next}
+        $0=="alias k=\047kubectl\047" {next}
+        $0=="alias kg=\047kubectl get\047" {next}
+        $0=="alias kd=\047kubectl describe\047" {next}
+        $0=="alias kl=\047kubectl logs\047" {next}
+        $0=="alias kgp=\047kubectl get pods\047" {next}
+        $0=="alias kgn=\047kubectl get nodes\047" {next}
+        $0=="alias kgs=\047kubectl get services\047" {next}
+        $0=="alias kgd=\047kubectl get deployments\047" {next}
+        $0=="alias kctx=\047kubectl config current-context\047" {next}
+        $0=="export PATH=\"$(brew --prefix libpq)/bin:$PATH\"" {next}
+        $0=="export PATH=\"$PATH:$(brew --prefix)/share/google-cloud-sdk/bin\"" {next}
+        $0=="export PATH=\"$PATH:${KREW_ROOT:-$HOME/.krew}/bin\"" {next}
+        {print}' "$1"
+}
+legacy_count() { local total kept; total=$(awk 'END{print NR+0}' "$1"); kept=$(legacy_filter "$1" | awk 'END{print NR+0}'); printf '%s\n' "$((total-kept))"; }
+change_shell() (
+    local mode=$1 tmp backup shelltmp
+    check_markers
+    [ -x /bin/zsh ] || fail '/bin/zsh is required'
+    [ -d "$(dirname "$RC")" ] || fail 'zsh configuration directory does not exist'
+    # Avoid following a user-managed config symlink.
+    [ ! -L "$CONFIG" ] && [ ! -L "$CONFIG/shell.zsh" ] || fail 'managed config is a symlink'
+    tmp=$(mktemp "$(dirname "$RC")/.mpkit-zshrc.XXXXXXXX")
+    shelltmp=''
+    trap 'rm -f "$tmp"; [ -z "$shelltmp" ] || rm -f "$shelltmp"' EXIT
+    if [ -f "$RC" ]; then
+        cp -p "$RC" "$tmp"
+        awk -v b="$BEGIN" -v e="$END" '$0==b {hide=1; next} $0==e {hide=0; next} !hide' "$RC" > "$tmp"
+    fi
+    if [ "$mode" = repair ]; then
+        shelltmp=$(mktemp "$(dirname "$RC")/.mpkit-repair.XXXXXXXX")
+        legacy_filter "$tmp" > "$shelltmp"
+        /bin/cat "$shelltmp" > "$tmp"
+    fi
+    if [ "$mode" != unhook ]; then
+        # Do not append whitespace repeatedly: the block has no leading blank line.
+        printf '%s\n%s\n%s\n' "$BEGIN" "$SOURCE" "$END" >> "$tmp"
+    fi
+    /bin/zsh -n "$tmp" || fail 'candidate .zshrc has a syntax error; original unchanged'
+    if [ "$mode" != unhook ]; then
+        /bin/zsh -n "$ROOT/lib/shell.zsh" || fail 'managed shell syntax invalid'
+        mkdir -p "$CONFIG"
+        cp "$ROOT/lib/shell.zsh" "$CONFIG/shell.zsh"
+    fi
+    if [ -f "$RC" ] && cmp -s "$RC" "$tmp"; then printf 'Shell already configured.\n'; return 0; fi
+    if [ ! -e "$RC" ] && [ "$mode" = unhook ]; then return 0; fi
+    if [ -f "$RC" ]; then
+        backup=$(mktemp "$RC.mpkit-backup.XXXXXXXX")
+        cp -p "$RC" "$backup"
+        printf 'Backup: %s\n' "$backup"
+    fi
+    mv -f "$tmp" "$RC"
+    printf 'Updated %s. Open a new terminal or run exec zsh -l.\n' "$RC"
+)
+install_profiles() (
+    local p tmp failures=0
+    mac_only; no_root; need_brew
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/mpkit.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    export HOMEBREW_NO_AUTO_UPDATE=1
+    for p in $SELECTED; do
+        awk -F '\t' 'NF==3 && $1 !~ /^#/ {printf "%s \"%s\"\n",$1,$2}' "$ROOT/profiles/$p.tsv" > "$tmp/Brewfile"
+        printf '\n== %s ==\n' "$p"
+        if "$BREW" bundle check --no-upgrade --file="$tmp/Brewfile"; then
+            printf 'Already satisfied.\n'
+        elif ! "$BREW" bundle --no-upgrade --file="$tmp/Brewfile"; then
+            printf 'FAILED profile: %s (rerun after fixing Homebrew error)\n' "$p" >&2
+            failures=1
+        fi
+    done
+    return "$failures"
+)
+check_command() {
+    case "$1" in plugin:*) command -v docker >/dev/null 2>&1 && docker "${1#plugin:}" version >/dev/null 2>&1;; *) command -v "$1" >/dev/null 2>&1;; esac
+}
+doctor() {
+    local p kind pkg cmds cmd count=0 missing=0 issues=0 actual
+    mac_only
+    if find_brew; then printf 'Homebrew: %s\n' "$BREW"; else printf 'MISSING Homebrew\n'; issues=1; fi
+    # Check actual caller PATH; only use a candidate prefix for remediation hints.
+    while IFS=$'\t' read -r p kind pkg cmds; do
+        [ "$cmds" != '-' ] || continue
+        while IFS= read -r cmd; do
+            count=$((count+1))
+            if check_command "$cmd"; then
+                printf 'OK      %-24s %s\n' "$cmd" "$p"
+            else
+                missing=$((missing+1)); printf 'MISSING %-24s %s (%s)\n' "$cmd" "$p" "$pkg"
+            fi
+        done < <(printf '%s\n' "$cmds" | tr ',' '\n')
+    done < <(rows)
+    case " $SELECTED " in *' gcp '*)
+        count=$((count+1)); if command -v gke-gcloud-auth-plugin >/dev/null 2>&1; then printf 'OK      GKE auth plugin\n'; else printf 'MISSING GKE auth plugin (mpkit gke-plugin, then mpkit shell)\n'; missing=$((missing+1)); fi;; esac
+    if [ -f "$RC" ]; then
+        actual=$(legacy_count "$RC")
+        if [ "$actual" -gt 0 ]; then printf 'WARN    %s known legacy shell line(s); inspect and run mpkit repair\n' "$actual"; issues=1; fi
+        if ! /bin/zsh -n "$RC"; then printf 'WARN    .zshrc syntax check failed\n'; issues=1; fi
+    fi
+    printf '\n%d/%d command checks passed.\n' "$((count-missing))" "$count"
+    printf 'No cloud access, daemon availability, shell execution, versions or credentials verified.\n'
+    [ "$missing" -eq 0 ] && [ "$issues" -eq 0 ]
+}
+link_plugins() {
+    local name src dest dir
+    mac_only; no_root; need_brew; add_paths
+    dir="${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins"
+    mkdir -p "$dir"
+    for name in docker-compose docker-buildx; do
+        src="$PREFIX/lib/docker/cli-plugins/$name"
+        [ -x "$src" ] || src="$PREFIX/opt/$name/bin/$name"
+        [ -x "$src" ] || { printf 'Missing %s; install containers profile\n' "$name" >&2; continue; }
+        dest="$dir/$name"
+        if [ -e "$dest" ] || [ -L "$dest" ]; then printf 'Preserved existing %s\n' "$dest"; else ln -s "$src" "$dest"; fi
+    done
+    command -v docker >/dev/null && docker compose version && docker buildx version
+}
+cmd=${1:-help}; [ "$#" -eq 0 ] || shift
+case "$cmd" in
+    help|-h|--help) usage;;
+    version|--version) [ "$#" -eq 0 ] || fail 'unexpected arguments'; printf 'mpkit 0.1.0\n';;
+    profiles) printf '%s\n' $ALL;;
+    plan|brewfile|install|doctor)
+        choose "$@"
+        case "$cmd" in
+            plan) printf 'Profiles:%s\n' "$SELECTED"; printf 'PROFILE\tTYPE\tPACKAGE\tCOMMAND\n'; rows;;
+            brewfile) brewfile;;
+            install) install_profiles;;
+            doctor) doctor;;
+        esac;;
+    shell|repair|unhook) [ "$#" -eq 0 ] || fail 'unexpected arguments'; mac_only; no_root; change_shell "$cmd";;
+    gke-plugin) [ "$#" -eq 0 ] || fail 'unexpected arguments'; mac_only; no_root; need_brew; add_paths; command -v gcloud >/dev/null || fail 'install gcp profile first'; gcloud components install gke-gcloud-auth-plugin; gke-gcloud-auth-plugin --version;;
+    docker-plugins) [ "$#" -eq 0 ] || fail 'unexpected arguments'; link_plugins;;
+    *) fail "unknown command: $cmd (see help)";;
+esac

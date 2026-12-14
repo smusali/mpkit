@@ -1,0 +1,20 @@
+name: Fixture tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # actions/checkout v4.2.2, pinned to an immutable commit.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: bash -n bin/mpkit && bash -n tests/test.sh
+      - run: bash tests/test.sh
+      - if: runner.os == 'macOS'
+        run: /bin/zsh -n lib/shell.zsh

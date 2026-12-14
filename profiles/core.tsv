@@ -1,0 +1,24 @@
+# kind	package	command(s)
+brew	git	git
+brew	gh	gh
+brew	jq	jq
+brew	yq	yq
+brew	fzf	fzf
+brew	ripgrep	rg
+brew	fd	fd
+brew	bat	bat
+brew	eza	eza
+brew	zoxide	zoxide
+brew	tree	tree
+brew	btop	btop
+brew	htop	htop
+brew	tmux	tmux
+brew	watch	watch
+brew	direnv	direnv
+brew	shellcheck	shellcheck
+brew	shfmt	shfmt
+brew	just	just
+brew	go-task	task
+brew	hyperfine	hyperfine
+brew	watchexec	watchexec
+brew	git-delta	delta

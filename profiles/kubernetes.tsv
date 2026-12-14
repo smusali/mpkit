@@ -1,0 +1,10 @@
+# kind	package	command(s)
+brew	kubernetes-cli	kubectl
+brew	helm	helm
+brew	k9s	k9s
+brew	kubectx	kubectx,kubens
+brew	stern	stern
+brew	kustomize	kustomize
+brew	kubeconform	kubeconform
+brew	kubent	kubent
+brew	krew	kubectl-krew
